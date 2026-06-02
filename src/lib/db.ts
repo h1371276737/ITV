@@ -2,7 +2,6 @@
 
 import { AdminConfig } from './admin.types';
 import { KvrocksStorage } from './kvrocks.db';
-import { SqliteStorage } from './sqlite.db';
 import { RedisStorage } from './redis.db';
 import {
   ContentStat,
@@ -28,7 +27,7 @@ const STORAGE_TYPE =
     | undefined) || 'localstorage';
 
 // 创建存储实例
-function createStorage(): IStorage {
+async function createStorage(): Promise<IStorage> {
   switch (STORAGE_TYPE) {
     case 'redis':
       return new RedisStorage();
@@ -36,8 +35,10 @@ function createStorage(): IStorage {
       return new UpstashRedisStorage();
     case 'kvrocks':
       return new KvrocksStorage();
-    case 'sqlite':
+    case 'sqlite': {
+      const { SqliteStorage } = await import('./sqlite.db');
       return new SqliteStorage();
+    }
     case 'localstorage':
     default:
       return null as unknown as IStorage;
@@ -46,12 +47,19 @@ function createStorage(): IStorage {
 
 // 单例存储实例
 let storageInstance: IStorage | null = null;
+let storageInitPromise: Promise<IStorage> | null = null;
 
-function getStorage(): IStorage {
-  if (!storageInstance) {
-    storageInstance = createStorage();
+function getStorage(): Promise<IStorage> {
+  if (storageInstance) {
+    return Promise.resolve(storageInstance);
   }
-  return storageInstance;
+  if (!storageInitPromise) {
+    storageInitPromise = createStorage().then((storage) => {
+      storageInstance = storage;
+      return storage;
+    });
+  }
+  return storageInitPromise;
 }
 
 // 工具函数：生成存储key
@@ -64,17 +72,19 @@ export class DbManager {
   private storage: IStorage;
 
   constructor() {
-    this.storage = getStorage();
-    // 启动时自动触发数据迁移（异步，不阻塞构造）
-    if (this.storage && typeof (this.storage as any).migrateData === 'function') {
-      (this.storage as any).migrateData().then(async () => {
-        if (typeof (this.storage as any).migratePasswords === 'function') {
-          await (this.storage as any).migratePasswords();
-        }
-      }).catch((err: any) => {
-        console.error('数据迁移异常:', err);
-      });
-    }
+    getStorage().then(s => {
+      this.storage = s;
+      // 启动时自动触发数据迁移（异步，不阻塞构造）
+      if (this.storage && typeof (this.storage as any).migrateData === 'function') {
+        (this.storage as any).migrateData().then(async () => {
+          if (typeof (this.storage as any).migratePasswords === 'function') {
+            await (this.storage as any).migratePasswords();
+          }
+        }).catch((err: any) => {
+          console.error('数据迁移异常:', err);
+        });
+      }
+    });
   }
 
   // 播放记录相关方法
